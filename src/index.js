@@ -30,10 +30,9 @@ import {
 } from './options.js'
 import path from 'node:path'
 import { produceExport, dataUri } from './export.js'
-import { exportServices, readFileBytes, readImageBytes, readSessionLog, readSessionTitle, writeTextFile } from './sources.js'
-
+import { exportServices, readFileBytes, readImageBytes, readSessionLog, readSessionTitle, workspacePathOf, writeTextFile } from './sources.js'
 import { parseLogArtifact } from './log.js'
-import { ImportError, createImportedSession, eventsFromDialogue, eventsFromMarkdown, importZipAssets, newSessionId, planImport, rewriteAttachmentRefs } from './import.js'
+import { ImportError, captureOptionalServices, createImportedSession, eventsFromDialogue, eventsFromMarkdown, importZipAssets, newSessionId, planImport, rewriteAttachmentRefs } from './import.js'
 import { looksLikeChatboxJson } from './chatbox.js'
 import { loadSubagents } from './subagents.js'
 import { convertDeepseekSession, fileEntriesOf, looksLikeDeepseekExport, rankSessions, readDeepseekExport } from './deepseek.js'
@@ -443,7 +442,7 @@ export function listWorkspaces(ctx) {
   const all = registry !== undefined && typeof registry.list === 'function' ? registry.list() : []
   const workspaces = (Array.isArray(all) ? all : [])
     .map((workspace) => {
-      const path = typeof workspace?.path === 'string' ? workspace.path : ''
+      const path = workspacePathOf(registry, workspace)
       // The sidebar shows a workspace by its title ("Default Project"), not by
       // its directory, so the picker does the same and falls back to the path
       // only when the record has no title.
@@ -720,6 +719,7 @@ export async function probeSubagentHeader(ctx) {
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULT_CONFIG, ...(config !== null && typeof config === 'object' ? config : {}) }
   const state = { pending: new Map() }
+  captureOptionalServices(ctx)
 
   ctx.effect(
     () =>

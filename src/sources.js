@@ -117,6 +117,39 @@ export function idVariants(sessionId) {
 }
 
 /**
+ * The main directory of one workspace.
+ *
+ * DSH 0.4.0 moved a workspace's directory out of the record: the workspace
+ * names a default environment (`defaultEnvironmentId`), and the registry's
+ * `environments.mainDirectory(id)` answers its directory. Older hosts carry a
+ * plain `path` field instead, so both shapes are read here.
+ *
+ * @param registry - the workspace registry service.
+ * @param workspace - one workspace entity or record.
+ * @returns the directory, or `''` when the record names none.
+ */
+export function workspacePathOf(registry, workspace) {
+  if (workspace === null || typeof workspace !== 'object') return ''
+  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path
+  const environmentId = workspace.defaultEnvironmentId
+  const environments = registry?.environments
+  if (
+    typeof environmentId === 'string' &&
+    environmentId !== '' &&
+    environments !== undefined &&
+    typeof environments.mainDirectory === 'function'
+  ) {
+    try {
+      const directory = environments.mainDirectory(environmentId)
+      return typeof directory === 'string' ? directory : ''
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+/**
  * Read one session's complete raw log.
  *
  * @param services - the resolved service bundle.
@@ -360,7 +393,25 @@ export function writePolicyFor(services, options = {}) {
   }
 }
 
-/** Turn a host sandbox refusal into a message that names the allowed roots. */
+/**
+ * Whether a write failed only because the host expects the new options object
+ * instead of a bare guard (DSH 0.4.1+ moved the guard into `options.expected`
+ * and made `createMode` mandatory).
+ */
+function isWriteOptionsShapeError(error) {
+  if (error === null || typeof error !== 'object' || error.code !== 'FS_INVALID_ARGUMENT') return false
+  const message = error instanceof Error ? error.message : String(error)
+  return /createMode|options\.expected/u.test(message)
+}
+
+/** Explain a sandbox refusal, or pass any other failure through unchanged. */
+function explainWriteError(error, policy) {
+  const explained = sandboxDenial(error, policy)
+  return explained ?? error
+}
+
+/**
+ * Turn a host sandbox refusal into a message that names the allowed roots. */
 function sandboxDenial(error, policy) {
   if (error === null || typeof error !== 'object' || error.code !== 'FS_SANDBOX_DENIED') return undefined
   const roots = []
@@ -403,11 +454,17 @@ export async function writeTextFile(services, path, content, signal, options) {
   const existing = typeof fs.stat === 'function' ? await fs.stat(target, signal) : undefined
   const intent = existing === undefined ? { kind: 'createIfAbsent' } : { kind: 'replaceIfVersion', version: existing.version }
   try {
+    // Pre-0.4.1 hosts take the bare guard as the third argument. The same call
+    // on a 0.4.1+ host fails validation before touching the file, which is the
+    // signal to retry with the new options object.
     await fs.writeText(target, content, intent, signal, policy)
   } catch (error) {
-    const explained = sandboxDenial(error, policy)
-    if (explained !== undefined) throw explained
-    throw error
+    if (!isWriteOptionsShapeError(error)) throw explainWriteError(error, policy)
+    try {
+      await fs.writeText(target, content, { createMode: 0o644, expected: intent }, signal, policy)
+    } catch (second) {
+      throw explainWriteError(second, policy)
+    }
   }
   return { path: target.displayPath ?? path, operation: existing === undefined ? 'create' : 'update' }
 }

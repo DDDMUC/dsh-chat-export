@@ -3,6 +3,33 @@
 Notable changes only. Versions follow semantic versioning; this is a DSH
 plugin, so a new capability is a minor bump and a fix is a patch.
 
+## 0.3.4 — 2027-01-01
+
+A compatibility release for DSH `0.4.1-alpha.1` (older hosts keep working).
+
+### 修复
+
+- **导入建会话适配 DSH 0.4+。** `ctx.sessions.create()` 已被宿主移除；现在优先走
+  `sessionData.create(header, { seed })` → `agents.createFromData(data)` →
+  `dispose()`，旧宿主仍走 `sessions.create` + `sessionPersistence`。新服务通过
+  可选注入捕获，老版本不会因为缺少 `sessionData`/`agents` 而无法激活。
+- **保存到目录适配 0.4.1 的写入参数。** `fs.writeText` 的第 3 参数改为
+  `{ createMode: 0o644, expected }`；插件先按旧形状调用，遇到
+  `FS_INVALID_ARGUMENT` 后自动用新形状重试，旧宿主行为不变。
+- **工作区下拉适配 0.4.0 的环境模型。** `Workspace.path` 已移除，改从
+  `registry.environments.mainDirectory(workspace.defaultEnvironmentId)` 取目录；
+  导入后的工作区挂载也同步修复。
+- **导入 0.4.1 日志不再丢兼容标记。** 丢弃 `environment/change`、
+  `working-directory/change`、`workspace-root/change`、`workspace/changes` 这类
+  本机绑定事件；保留事件上的 `ignorable: true` 标记，带第三方插件事件的日志不会因
+  缺标记被宿主拒绝。
+
+### 兼容性
+
+- 导出格式、导入流程、UI 均未变；对 DSH 0.4.x 与旧版宿主都保留兼容路径。
+- 验证：全量测试通过；用真实 0.4.1 会话日志（613 条事件）验证了 Markdown 导出与
+  导入规划。
+
 ## 0.3.3 — 2026-11-28
 
 A patch release: importing a session log now works on Windows, and between

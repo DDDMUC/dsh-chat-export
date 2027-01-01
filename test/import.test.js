@@ -5,6 +5,7 @@ import { buildZip } from '../src/zip.js'
 import {
   DROPPED_TYPES,
   ImportError,
+  captureOptionalServices,
   createImportedSession,
   eventsFromDialogue,
   eventsFromMarkdown,
@@ -69,6 +70,21 @@ describe('planImport', () => {
     expect(plan.events[2].type).toBe('user/message')
   })
 
+  it('preserves the ignorable marker and remaps sourceEventSeqs', () => {
+    const plan = planImport({
+      header: {},
+      events: [
+        { type: 'user/message', seq: 0, time: 1, data: {}, surfaceOp: 'append' },
+        { type: 'plugin:demo/note', seq: 1, time: 2, data: { ok: true }, ignorable: true },
+        { type: 'tool/result', seq: 2, time: 3, data: {}, surfaceOp: 'append', sourceEventSeqs: [0] },
+      ],
+    }, { id: 'session-new', now: 1000 })
+    const note = plan.events.find((event) => event.type === 'plugin:demo/note')
+    expect(note.ignorable).toBe(true)
+    const result = plan.events.find((event) => event.type === 'tool/result')
+    expect(result.sourceEventSeqs).toEqual([0])
+  })
+
   it('builds a header with the parent link intent but no preset', () => {
     const plan = planImport(parsedOf(events), { id: 'session-new', cwd: '/tmp/here', now: 1000 })
     expect(plan.header).toEqual({
@@ -103,6 +119,11 @@ describe('planImport', () => {
 
   it('refuses a relative working directory', () => {
     expect(() => planImport(parsedOf(events), { id: 'session-new', cwd: 'relative/dir' })).toThrow(ImportError)
+  })
+
+  it('accepts a Windows absolute working directory', () => {
+    const plan = planImport(parsedOf(events), { id: 'session-new', cwd: 'E:\\DSH-WorkSpaces\\default-workspace', now: 1000 })
+    expect(plan.header.cwd).toBe('E:\\DSH-WorkSpaces\\default-workspace')
   })
 
   it('refuses a log whose events are all machine-local', () => {
@@ -329,6 +350,96 @@ describe('createImportedSession', () => {
       ['attach', 'session-new'],
     ])
     expect(result).toMatchObject({ sessionId: 'session-new', eventCount: 1, attached: true, workspace: '/tmp' })
+  })
+
+  it('creates through sessionData and agents when sessions.create is gone', async () => {
+    const calls = []
+    const data = { header: plan.header }
+    const ctx = {
+      get: (name) => {
+        if (name === 'sessions') return { get: () => undefined }
+        if (name === 'sessionData') {
+          return {
+            create: async (sessionHeader, options) => {
+              calls.push(['sessionData.create', sessionHeader, options.seed.length])
+              return data
+            },
+          }
+        }
+        if (name === 'agents') {
+          return {
+            createFromData: async (sessionData) => {
+              calls.push(['agents.createFromData', sessionData])
+              return { dispose: async () => calls.push(['dispose']) }
+            },
+          }
+        }
+        if (name === 'workspaceRegistry') {
+          return {
+            create: async (path) => ({
+              id: 'w1',
+              defaultEnvironmentId: 'env1',
+              attachSession: async (id) => calls.push(['attach', id]),
+            }),
+            environments: { mainDirectory: (id) => (id === 'env1' ? '/tmp' : '') },
+            list: () => [],
+          }
+        }
+        return undefined
+      },
+    }
+    const result = await createImportedSession(ctx, plan)
+    expect(calls[0]).toEqual(['sessionData.create', plan.header, 1])
+    expect(calls[1]).toEqual(['agents.createFromData', data])
+    expect(calls[2]).toEqual(['dispose'])
+    expect(result).toMatchObject({ sessionId: 'session-new', eventCount: 1, attached: true, workspace: '/tmp' })
+  })
+
+  it('falls back to a root header when the new host refuses a parent link', async () => {
+    const headers = []
+    const ctx = {
+      get: (name) => {
+        if (name === 'sessions') return { get: () => ({ header: { id: 'session-parent' } }) }
+        if (name === 'sessionData') {
+          return {
+            create: async (sessionHeader) => {
+              headers.push(sessionHeader)
+              if (sessionHeader.parentSession !== undefined) throw new Error('refused parent')
+              return { header: sessionHeader }
+            },
+          }
+        }
+        if (name === 'agents') {
+          return { createFromData: async () => ({ dispose: async () => {} }) }
+        }
+        return undefined
+      },
+    }
+    const parented = {
+      ...plan,
+      header: { ...plan.header, parentSession: 'session-parent', origin: 'subagent', delegationDepth: 1 },
+    }
+    const result = await createImportedSession(ctx, parented, { attach: false })
+    expect(headers).toHaveLength(2)
+    expect(headers[0].parentSession).toBe('session-parent')
+    expect(headers[1].parentSession).toBeUndefined()
+    expect(result.warnings.join(' ')).toContain('不接受子会话头')
+  })
+
+  it('captures sessionData and agents through ctx.inject', async () => {
+    const calls = []
+    const services = {
+      sessionData: { create: async () => { calls.push('sessionData.create'); return {} } },
+      agents: { createFromData: async () => { calls.push('agents.createFromData'); return { dispose: async () => calls.push('dispose') } } },
+    }
+    const ctx = {
+      inject: (_deps, callback) => callback({ get: (name) => services[name] }),
+      get: () => undefined,
+    }
+    captureOptionalServices(ctx)
+    const result = await createImportedSession(ctx, plan, { attach: false })
+    expect(calls).toEqual(['sessionData.create', 'agents.createFromData', 'dispose'])
+    expect(result.sessionId).toBe('session-new')
   })
 
   it('falls back to an existing workspace when the recorded directory is gone', async () => {
@@ -688,6 +799,22 @@ describe('listWorkspaces', () => {
 
   it('returns an empty list when the host has no registry', () => {
     expect(listWorkspaces({ get: () => undefined })).toEqual({ ok: true, workspaces: [] })
+  })
+
+  it('resolves the directory from the default environment on 0.4.x', () => {
+    const ctx = {
+      get: () => ({
+        list: () => [
+          { id: 'w1', title: 'Default Project', defaultEnvironmentId: 'env1' },
+          { id: 'w2', title: 'Missing environment', defaultEnvironmentId: 'env-missing' },
+        ],
+        environments: { mainDirectory: (id) => (id === 'env1' ? '/work/project' : '') },
+      }),
+    }
+    expect(listWorkspaces(ctx)).toEqual({
+      ok: true,
+      workspaces: [{ id: 'w1', path: '/work/project', title: 'Default Project' }],
+    })
   })
 })
 

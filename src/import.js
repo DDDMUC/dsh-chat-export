@@ -20,7 +20,32 @@ import { homedir } from 'node:os'
 import { isAbsolutePath } from './options.js'
 import { dialogueTurns, readChatbox } from './chatbox.js'
 import { SESSION_FORMAT_VERSION } from './log.js'
-import { idVariants } from './sources.js'
+import { idVariants, workspacePathOf } from './sources.js'
+
+/**
+ * Services newer hosts expose only to plugins that inject them.
+ *
+ * Import needs `sessionData` + `agents` on DSH 0.4+ (the old `sessions.create`
+ * path is gone), while older hosts do not have those services. `apply()` calls
+ * {@link captureOptionalServices} so the import path can reach them when
+ * present without making the whole plugin require them at activation time.
+ */
+const optionalServices = new WeakMap()
+
+/**
+ * Capture optional host services when the profile provides them.
+ *
+ * @param ctx - the plugin's host context.
+ */
+export function captureOptionalServices(ctx) {
+  const captured = {}
+  optionalServices.set(ctx, captured)
+  if (typeof ctx.inject !== 'function') return
+  ctx.inject(['sessionData', 'agents'], (subCtx) => {
+    captured.sessionData = subCtx.get('sessionData')
+    captured.agents = subCtx.get('agents')
+  })
+}
 
 /**
  * The parent relationship a source log records, normalised into the pieces the
@@ -73,6 +98,13 @@ export const DROPPED_TYPES = new Set([
   'command/done',
   'request/header',
   'request/context',
+  // Machine-local bindings introduced/used by 0.4.x: an environment id,
+  // working directory, or workspace root from the source machine must not
+  // steer the imported session on this one.
+  'environment/change',
+  'working-directory/change',
+  'workspace-root/change',
+  'workspace/changes',
   'tool/ptc-dispatch-start',
   'tool/ptc-dispatch',
   'assistant/attempt',
@@ -180,9 +212,6 @@ function remapReferences(event, mapping) {
 
   const surfaceOp = event.surfaceOp
   if (surfaceOp !== null && typeof surfaceOp === 'object') {
-    if (Array.isArray(surfaceOp.sourceEventSeqs)) {
-      surfaceOp.sourceEventSeqs = surfaceOp.sourceEventSeqs.map((seq) => remapSeq(seq, mapping)).filter((seq) => seq !== undefined)
-    }
     for (const key of ['startSeq', 'endSeq', 'seq']) {
       if (typeof surfaceOp[key] === 'number') {
         const next = remapSeq(surfaceOp[key], mapping)
@@ -190,6 +219,14 @@ function remapReferences(event, mapping) {
         else surfaceOp[key] = next
       }
     }
+  }
+
+  // Source citations live on the event itself (`SessionEvent.sourceEventSeqs`),
+  // not inside `surfaceOp`.
+  if (Array.isArray(event.sourceEventSeqs)) {
+    event.sourceEventSeqs = event.sourceEventSeqs
+      .map((seq) => remapSeq(seq, mapping))
+      .filter((seq) => seq !== undefined)
   }
 }
 
@@ -253,6 +290,9 @@ export function planImport(parsed, options = {}) {
     // Event-level source citations must survive the replay: a `replace` op
     // is refused unless it names every surface node it shadows.
     if (event.sourceEventSeqs !== undefined) next.sourceEventSeqs = structuredClone(event.sourceEventSeqs)
+    // Preserve the envelope's compatibility marker: DSH 0.4.1 refuses an
+    // unrecognized event type unless its ignorable flag survived the import.
+    if (event.ignorable === true) next.ignorable = true
     remapReferences(next, mapping)
     return next
   })
@@ -690,7 +730,7 @@ async function attachToWorkspace(ctx, header) {
     if (workspace === undefined || typeof workspace.attachSession !== 'function') continue
     try {
       await workspace.attachSession(header.id)
-      return { attached: true, workspace: workspace.path ?? String(workspace.id ?? ''), cwd: candidate }
+      return { attached: true, workspace: workspacePathOf(registry, workspace) || String(workspace.id ?? ''), cwd: candidate }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       // This candidate cannot host the session either (its own path and the
@@ -705,7 +745,7 @@ async function attachToWorkspace(ctx, header) {
   if (first !== undefined && typeof first.attachSession === 'function') {
     try {
       await first.attachSession(header.id)
-      return { attached: true, workspace: first.path ?? String(first.id ?? '') }
+      return { attached: true, workspace: workspacePathOf(registry, first) || String(first.id ?? '') }
     } catch {
       // Fall through to the unattached report below.
     }
@@ -729,66 +769,119 @@ async function attachToWorkspace(ctx, header) {
 export async function createImportedSession(ctx, plan, options = {}) {
   const sessions = ctx.get('sessions')
   const persistence = ctx.get('sessionPersistence')
-  if (sessions === undefined || typeof sessions.create !== 'function') {
-    throw new ImportError('no-sessions', '宿主没有挂载 sessions 服务，无法新建会话', 503)
-  }
-  if (persistence === undefined || typeof persistence.create !== 'function') {
-    throw new ImportError('no-persistence', '宿主没有挂载 sessionPersistence 服务，导入的会话无法落盘', 503)
+  const captured = optionalServices.get(ctx) ?? {}
+  const sessionData = captured.sessionData ?? ctx.get('sessionData')
+  const agents = captured.agents ?? ctx.get('agents')
+  // DSH 0.4+ creates a Session from SessionData: `sessionData.create` validates
+  // the header and seed, then `agents.createFromData` takes ownership of the
+  // data, persists it and publishes the agent; disposing the handle keeps the
+  // stored session. Older hosts still expose `sessions.create`.
+  const legacy =
+    sessions !== undefined &&
+    typeof sessions.create === 'function' &&
+    persistence !== undefined &&
+    typeof persistence.create === 'function'
+  const modern =
+    sessionData !== undefined &&
+    typeof sessionData.create === 'function' &&
+    agents !== undefined &&
+    typeof agents.createFromData === 'function'
+  if (!legacy && !modern) {
+    throw new ImportError(
+      'no-sessions',
+      '宿主没有可用的会话创建服务（需要 sessionData + agents，或旧版的 sessions + sessionPersistence）',
+      503,
+    )
   }
 
   const { header, events } = plan
   const warnings = [...(plan.warnings ?? [])]
 
-  // Honour a recorded parent only when it resolves to a live session here.
-  // Otherwise strip the link so the new session opens as an ordinary root
-  // rather than referencing a parent that does not exist in this profile.
-  const plainMeta = {
+  const baseHeader = {
+    version: header.version ?? SESSION_FORMAT_VERSION,
+    id: header.id,
     createdAt: header.createdAt,
     ...header.cwd === undefined ? {} : { cwd: header.cwd },
+    isSeeded: false,
   }
-  let meta = plainMeta
-  let linked = false
+
   // Honour a recorded parent only when it resolves to a live session here.
   // Otherwise strip the link so the new session opens as an ordinary root
   // rather than referencing a parent that does not exist in this profile.
+  let parentFields = {}
   if (typeof header.parentSession === 'string' && header.parentSession !== '') {
     const parentId = findLocalParent(sessions, header.parentSession)
     if (parentId === undefined) {
       warnings.push(`原会话是子会话，但父会话 ${header.parentSession} 不在本机，已作为独立会话导入`)
     } else {
-      meta = { ...plainMeta, parentSession: parentId }
-      if (typeof header.origin === 'string' && header.origin !== '') meta.origin = header.origin
+      parentFields = { parentSession: parentId }
+      if (typeof header.origin === 'string' && header.origin !== '') parentFields.origin = header.origin
       if (Number.isInteger(header.delegationDepth) && header.delegationDepth > 0) {
-        meta.delegationDepth = header.delegationDepth
+        parentFields.delegationDepth = header.delegationDepth
       }
-      linked = true
     }
   }
+  const linked = Object.keys(parentFields).length > 0
+  const rejection = (error) =>
+    new ImportError('rejected', `宿主拒绝了这份事件流：${error instanceof Error ? error.message : String(error)}`, 422)
+  const createOptions = (seed) => ({
+    seed,
+    ...options.signal === undefined ? {} : { signal: options.signal },
+  })
 
-  let session
-  try {
-    session = sessions.create(header.id, { seed: events, meta })
-  } catch (error) {
-    // A host may refuse a parented header even when the parent is present. This
-    // is a capability probe in disguise: fall back to a root session rather
-    // than losing the import, and say plainly what happened.
-    if (linked) {
-      warnings.push(`宿主不接受子会话头（${error instanceof Error ? error.message : String(error)}），已作为独立会话导入`)
-      try {
-        session = sessions.create(header.id, { seed: events, meta: plainMeta })
-      } catch (second) {
-        throw new ImportError('rejected', `宿主拒绝了这份事件流：${second instanceof Error ? second.message : String(second)}`, 422)
-      }
-    } else {
-      throw new ImportError('rejected', `宿主拒绝了这份事件流：${error instanceof Error ? error.message : String(error)}`, 422)
+  if (legacy) {
+    const plainMeta = {
+      createdAt: baseHeader.createdAt,
+      ...baseHeader.cwd === undefined ? {} : { cwd: baseHeader.cwd },
     }
-  }
+    const meta = { ...plainMeta, ...parentFields }
+    let session
+    try {
+      session = sessions.create(header.id, { seed: events, meta })
+    } catch (error) {
+      // A host may refuse a parented header even when the parent is present.
+      // Fall back to a root session rather than losing the import.
+      if (linked) {
+        warnings.push(`宿主不接受子会话头（${error instanceof Error ? error.message : String(error)}），已作为独立会话导入`)
+        try {
+          session = sessions.create(header.id, { seed: events, meta: plainMeta })
+        } catch (second) {
+          throw rejection(second)
+        }
+      } else {
+        throw rejection(error)
+      }
+    }
 
-  const handle = await persistence.create(session.header, { inheritedEventCount: 0 })
-  try {
-    await handle.append(session.snapshotEvents())
-  } finally {
-    await handle.close()
+    const handle = await persistence.create(session.header, { inheritedEventCount: 0 })
+    try {
+      await handle.append(session.snapshotEvents())
+    } finally {
+      await handle.close()
+    }
+  } else {
+    const headerForCreate = linked ? { ...baseHeader, ...parentFields } : baseHeader
+    let data
+    try {
+      data = await sessionData.create(headerForCreate, createOptions(events))
+    } catch (error) {
+      if (linked) {
+        warnings.push(`宿主不接受子会话头（${error instanceof Error ? error.message : String(error)}），已作为独立会话导入`)
+        try {
+          data = await sessionData.create(baseHeader, createOptions(events))
+        } catch (second) {
+          throw rejection(second)
+        }
+      } else {
+        throw rejection(error)
+      }
+    }
+    try {
+      const handle = await agents.createFromData(data, options.signal === undefined ? {} : { signal: options.signal })
+      await handle.dispose()
+    } catch (error) {
+      throw rejection(error)
+    }
   }
 
   let attach = { attached: false }

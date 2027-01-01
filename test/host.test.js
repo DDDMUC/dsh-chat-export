@@ -610,6 +610,36 @@ describe('sources helpers', () => {
     expect(intents[0]).toEqual({ kind: 'replaceIfVersion', version: 'v9' })
   })
 
+  it('retries with the 0.4.1 write options when the host requires createMode', async () => {
+    const calls = []
+    const fs = {
+      async resolve(path) { return { targetKey: path, displayPath: path } },
+      async stat() { return { version: 'v9' } },
+      async writeText(...args) {
+        calls.push(args)
+        const [target, content, options] = args
+        if (options === null || typeof options !== 'object' || !('createMode' in options)) {
+          const error = new Error(
+            `cannot write "${target.displayPath}": set createMode to an integer from 0o000 through 0o777 and put the write guard in options.expected`,
+          )
+          error.code = 'FS_INVALID_ARGUMENT'
+          throw error
+        }
+        return { operation: 'update', version: 'v10' }
+      },
+    }
+    const policy = { mode: 'workspace-write', workspaceRoot: '/work' }
+    const result = await writeTextFile({ fs, sandboxPolicy: { resolve: () => policy } }, '/work/x.md', 'body', undefined, { sessionId: 's', cwd: '/work' })
+    expect(result.operation).toBe('update')
+    expect(calls).toHaveLength(2)
+    expect(calls[0][2]).toEqual({ kind: 'replaceIfVersion', version: 'v9' })
+    expect(calls[1][2]).toEqual({
+      createMode: 0o644,
+      expected: { kind: 'replaceIfVersion', version: 'v9' },
+    })
+    expect(calls[1][4]).toEqual(policy)
+  })
+
   it('resolves the write policy from the live session when available', () => {
     const live = { id: 'session-abc', header: { cwd: '/work' } }
     const requests = []

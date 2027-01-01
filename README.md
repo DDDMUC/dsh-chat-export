@@ -26,7 +26,7 @@
 
 - **两种入口** —— 会话头部的分享图标按钮（悬停显示「导出文字稿」），或 `/export-md` 斜杠命令（避开官方的 `/export`）；命令解析出的选项会带进对话框，两边永远不会打架
 - **五种格式** —— Markdown、HTML（单文件、自包含样式、可打印成 PDF）、纯文本（无任何标记，终端/记事本都能读）、ZIP（md + html + txt + 图片素材 + `meta.json`）、**会话日志 JSONL**（可回灌的原始事件流）
-- **真导入** —— `/import-session <文件>` 把 JSONL 日志、Chatbox 导出（HTML / JSON）或文字稿（含手写的 `用户：` / `助手：` / `思维：`）变回一个真实会话：走宿主的 `sessions.create({ seed })` + `sessionPersistence` 落盘 + `workspace.attachSession`，导入后能直接接着聊，不是一份只读的"假聊天记录"
+- **真导入** —— `/import-session <文件>` 把 JSONL 日志、Chatbox 导出（HTML / JSON）或文字稿（含手写的 `用户：` / `助手：` / `思维：`）变回一个真实会话：DSH 0.4+ 走宿主的 `sessionData.create` + `agents.createFromData`，旧版走 `sessions.create` + `sessionPersistence`，最后 `workspace.attachSession`，导入后能直接接着聊，不是一份只读的"假聊天记录"
 - **手动新建对话** —— 对话框第三个 tab「新建」：自己写用户 / 模型消息，模型的消息可以单独写思维，填标题、选工作区，一键建成真实会话。正文为空的条目会跳过
 - **内容齐全** —— 用户/助手消息、思考块（可折叠）、工具调用与结果（可折叠、超长自动截断并标注）、代码块（围栏长度自适应，正文里的 ``` 撑不破）、图片附件、时间戳、会话标题 / 模型 / 用量统计
 - **提问有独立卡片** —— `ask_user_question` 不再是一坨 JSON：导出成「提问 · 2/2 已回答」卡片，问题正文、每个选项、以及你实际选中的那条（高亮 + ✓ 已选）都在，默认展开。**提问嵌在 `run_code` 程序里**也能认出来（解析代码里的对象字面量，答案按 `{id, selected}` 的形状在返回值里找）
@@ -133,7 +133,7 @@ dsh plugin --profile web add link:/绝对路径/dsh-chat-export
 
 1. 读文件 → 按扩展名（再看首个字符）判断用哪个解析器：JSONL 日志、Chatbox 导出、还是文字稿
 2. 剔除机器相关记录（`subagent/descriptor`、`request/header`、`tool/ptc-dispatch*`、`compaction/*` 等），把剩下的 `seq` 重排成**从 0 连续**（宿主对种子事件有这个硬要求），并把 `session/title.messageSeqs`、`surfaceOp` 里的 seq 引用一起重写
-3. `sessions.create(id, { seed })` 让宿主逐条校验并建会话 → `sessionPersistence.create(header)` 拿写句柄 → `append` 全部事件 → `close`
+3. DSH 0.4+：`sessionData.create(header, { seed })` 让宿主逐条校验并建会话 → `agents.createFromData(data)` 落盘并发布 → `dispose()`；旧版：`sessions.create(id, { seed })` → `sessionPersistence.create(header)` → `append` 全部事件 → `close`
 4. `workspaceRegistry.create(cwd)` 拿到（或复用）该目录对应的工作区实体，再 `workspace.attachSession(id)` 挂进去，侧边栏立刻能看到
 
 导入后的会话是**正常可续聊的会话**：新消息照常追加，不是只读快照。
@@ -276,7 +276,7 @@ Markdown：
 想办法让我用上jev模型
 ========================================================================
 
-session-48310605-bb1a-4966-a207-380f947e220b
+session-48310605…
 /Users/example/Documents/Default Project
 
 模型  commandcode/deepseek/deepseek-v4.1-flash
@@ -388,7 +388,7 @@ The official Session export hands you `dsh-session-<id>.zip` containing `session
 
 - **Two entry points** — a share-icon button in the Session header (labelled "Export transcript" on hover), or the `/export-md` command (which avoids the official `/export`). A typed line presets the dialog, so the two can never disagree.
 - **Five formats** — Markdown, self-contained HTML (printable to PDF), plain text (no markers at all; readable in any terminal), a ZIP bundle (`transcript.md` + `transcript.html` + `transcript.txt` + `assets/` + `meta.json`), and a **JSONL session log** — the raw event stream, replayable.
-- **Real import, not a mock** — `/import-session <file>` turns a JSONL log, a Chatbox export (HTML or JSON), a DeepSeek chat export (ZIP), or a transcript (including hand-written `user:` / `assistant:` / `thinking:` lines) back into an actual Session: the host validates it through `sessions.create({ seed })`, it is written through `sessionPersistence`, and `workspace.attachSession` puts it in the sidebar. You can keep talking in it afterwards.
+- **Real import, not a mock** — `/import-session <file>` turns a JSONL log, a Chatbox export (HTML or JSON), a DeepSeek chat export (ZIP), or a transcript (including hand-written `user:` / `assistant:` / `thinking:` lines) back into an actual Session: on DSH 0.4+ the host validates and stores it through `sessionData.create` + `agents.createFromData`, older hosts through `sessions.create` + `sessionPersistence`, and `workspace.attachSession` puts it in the sidebar. You can keep talking in it afterwards.
 - **Write a dialogue by hand** — the dialog's third tab: author user and model messages (only the model's carry reasoning), name it, pick a workspace, and create a real session in one click. Boxes with an empty body are skipped.
 - **Complete content** — user and assistant messages, foldable reasoning blocks, foldable tool calls and results with truncation markers, code fences that cannot be broken by the body, image attachments, timestamps, and the Session title, models, and usage.
 - **One tool call is one line.** Arguments and result share a single collapsed disclosure, so what you read by default is who said what and when; open a call only when you need it.
