@@ -1,6 +1,6 @@
 # dsh-chat-export
 
-**DeepSeek Harness 会话可读导出 —— 把任意会话导出成可读的 Markdown / HTML / ZIP 文字稿。** 官方 `@deepseek-ai/dsh-session-log-export` 只给你一份原始日志（`session.v3.jsonl.zstd`，二进制、多帧 zstd、events v3），人读不了；这个插件补上缺的那一半：会话头部菜单「导出文字稿」+ `/export-md` 命令，产出带标题、模型、用量、时间戳、思考块、工具调用与结果、代码块和图片的文字稿，HTML 还能直接打印成 PDF。
+**DeepSeek Harness 会话可读导出与回灌 —— 把任意会话导出成可读的 Markdown / HTML / 纯文本 / ZIP 文字稿或可回灌的 JSONL 日志，也能把日志、Chatbox / DeepSeek 导出或手写对话变回一个能继续聊的真实会话。** 官方 `@deepseek-ai/dsh-session-log-export` 只给你一份原始日志（`session.v3/v4.jsonl.zstd`，二进制、多帧 zstd），人读不了；这个插件补上缺的那一半：会话头部菜单「导出文字稿」+ `/export-md` 命令产出带标题、模型、用量、时间戳、思考块、工具调用与结果、代码块和图片的文字稿（HTML 可直接打印成 PDF），并通过 `/import-session` 与对话框的「导入 / 新建」把内容变回真实会话。
 
 [中文](#中文) · [English](#english)
 
@@ -18,9 +18,9 @@
 
 ### 为什么需要它
 
-官方会话导出给你的是 `dsh-session-<id>.zip` → `session.v3.jsonl.zstd`：一坨多帧 Zstandard 压缩的 JSONL。它能喂给工具，但**不能读**——想知道「当时到底聊了什么、模型调了哪些工具、那张图长什么样」，得自己写解析器。
+官方会话导出给你的是 `dsh-session-<id>.zip` → `session.v3/v4.jsonl.zstd`：一坨多帧 Zstandard 压缩的 JSONL。它能喂给工具，但**不能读**——想知道「当时到底聊了什么、模型调了哪些工具、那张图长什么样」，得自己写解析器。
 
-这个插件把同一份会话日志渲染成人能读的文字稿，并且**不改写任何内容**：只读日志，原文照搬。
+这个插件把同一份会话日志渲染成人能读的文字稿，并且**不改写任何内容**：只读日志，原文照搬。它也反向工作：把导出的日志 / 文字稿 / Chatbox 或 DeepSeek 官网导出变回一个真实会话，或者直接在对话框里手写一段新对话。
 
 ### 特性
 
@@ -28,6 +28,9 @@
 - **五种格式** —— Markdown、HTML（单文件、自包含样式、可打印成 PDF）、纯文本（无任何标记，终端/记事本都能读）、ZIP（md + html + txt + 图片素材 + `meta.json`）、**会话日志 JSONL**（可回灌的原始事件流）
 - **真导入** —— `/import-session <文件>` 把 JSONL 日志、Chatbox 导出（HTML / JSON）或文字稿（含手写的 `用户：` / `助手：` / `思维：`）变回一个真实会话：DSH 0.4+ 走宿主的 `sessionData.create` + `agents.createFromData`，旧版走 `sessions.create` + `sessionPersistence`，最后 `workspace.attachSession`，导入后能直接接着聊，不是一份只读的"假聊天记录"
 - **手动新建对话** —— 对话框第三个 tab「新建」：自己写用户 / 模型消息，模型的消息可以单独写思维，填标题、选工作区，一键建成真实会话。正文为空的条目会跳过
+- **多来源导入** —— 除 JSONL 日志外，还认 ZIP（含图片回写）、Markdown / 纯文本文字稿、Chatbox 的 HTML / JSON 导出，以及 `deepseek_data-*.zip` 官网导出（支持选会话与批量导入）；导入时若父会话在本机存在，会保留子会话的父子关系
+- **子会话一起导出** —— 自动发现 `origin: 'subagent'` 的子会话（递归，最多 50 个），作为文末附录并入 Markdown / HTML / ZIP；fork 不算子会话，避免把独立对话复制进来
+- **DSH 0.4.x 兼容** —— 在 `0.4.1-alpha.1` 上实测可用：0.4+ 用 `sessionData` + `agents` 建会话、按工作区环境取目录、按新 `fs.writeText` 参数写盘；旧版宿主保留回退路径
 - **内容齐全** —— 用户/助手消息、思考块（可折叠）、工具调用与结果（可折叠、超长自动截断并标注）、代码块（围栏长度自适应，正文里的 ``` 撑不破）、图片附件、时间戳、会话标题 / 模型 / 用量统计
 - **提问有独立卡片** —— `ask_user_question` 不再是一坨 JSON：导出成「提问 · 2/2 已回答」卡片，问题正文、每个选项、以及你实际选中的那条（高亮 + ✓ 已选）都在，默认展开。**提问嵌在 `run_code` 程序里**也能认出来（解析代码里的对象字面量，答案按 `{id, selected}` 的形状在返回值里找）
 - **每行都有标题** —— 思考块用正文首行作预览（`思考 · 核对分支二的条件（32 字）`），工具行用调用的 `description`（`run_code · 查看 core/compatibility.py …`），跟聊天界面看到的一致
@@ -40,7 +43,7 @@
 - **附件按内容去重** —— 同一张图在会话里出现多次，只存一份
 - **没有装饰性图标** —— 产物里只有文字（`用户` / `助手` / `` `bash` · 54ms · 结果 43 行 ``），不把 emoji 塞进你的档案件
 - **中英双语界面** —— 跟随 DSH 界面语言（zh / en）
-- **零运行时依赖** —— 不 import 任何 `@deepseek-ai/*`，`commands` / `connection` / `fs` / `sessionPersistence` / `sessionQuery` / `attachments` 全部在调用时通过 cordis 上下文获取；ZIP 写入器自研（`node:zlib` 的 raw deflate），PDF 走浏览器打印
+- **零运行时依赖** —— 不 import 任何 `@deepseek-ai/*`，`commands` / `connection` / `fs` / `sessionPersistence` / `sessionQuery` / `sessionData` / `agents` / `attachments` / `workspaceRegistry` / `sandboxPolicy` 全部在调用时通过 cordis 上下文获取；ZIP 写入器自研（`node:zlib` 的 raw deflate），PDF 走浏览器打印
 - **不用重启也能改浏览器半** —— 浏览器半是纯 ESM 源码，`client-hmr` 会热替换
 
 ### 安装
@@ -63,7 +66,7 @@ dsh plugin --profile web add github:DDDMUC/dsh-chat-export
 dsh plugin --profile web add link:/绝对路径/dsh-chat-export
 ```
 
-装完**重启 `dsh web`**（宿主半的新插件行要重启才加载；之后改浏览器半不用）。
+桌面端把 `--profile web` 换成 `--profile desktop` 即可。装完**重启 DSH**（宿主半的新插件行要重启才加载；之后改浏览器半不用）。
 
 ### 使用
 
@@ -110,7 +113,6 @@ dsh plugin --profile web add link:/绝对路径/dsh-chat-export
 | `--images=auto\|embed\|assets\|none` | 图片策略；`auto` 表示单文件内嵌、ZIP 放 `assets/` |
 | `--limit=N` | 单条工具结果的字符上限（默认 4000，`0` 表示不截断） |
 | `--subagents` / `--no-subagents` | 子会话附录（**默认开**） |
-| `--limit=N` | DeepSeek 导出批量导入的会话数（默认 1，从新到旧） |
 | `--with-log` / `--no-with-log` | ZIP 里附带 `log.jsonl`（默认关） |
 | `--save[=目录]` | 写进目录而不是下载；不填目录则用会话工作目录下的 `dsh-chat-exports/` |
 
@@ -132,9 +134,9 @@ dsh plugin --profile web add link:/绝对路径/dsh-chat-export
 它做的事：
 
 1. 读文件 → 按扩展名（再看首个字符）判断用哪个解析器：JSONL 日志、Chatbox 导出、还是文字稿
-2. 剔除机器相关记录（`subagent/descriptor`、`request/header`、`tool/ptc-dispatch*`、`compaction/*` 等），把剩下的 `seq` 重排成**从 0 连续**（宿主对种子事件有这个硬要求），并把 `session/title.messageSeqs`、`surfaceOp` 里的 seq 引用一起重写
+2. 剔除机器相关记录（`subagent/descriptor`、`request/header`、`environment/change`、`working-directory/change`、`workspace-root/change`、`workspace/changes`、`tool/ptc-dispatch*`、`compaction/*` 等），把剩下的 `seq` 重排成**从 0 连续**（宿主对种子事件有这个硬要求），并把 `session/title.messageSeqs`、`surfaceOp` 与事件顶层 `sourceEventSeqs` 里的 seq 引用一起重写；未知的 `plugin:` 事件会保留 `ignorable` 标记
 3. DSH 0.4+：`sessionData.create(header, { seed })` 让宿主逐条校验并建会话 → `agents.createFromData(data)` 落盘并发布 → `dispose()`；旧版：`sessions.create(id, { seed })` → `sessionPersistence.create(header)` → `append` 全部事件 → `close`
-4. `workspaceRegistry.create(cwd)` 拿到（或复用）该目录对应的工作区实体，再 `workspace.attachSession(id)` 挂进去，侧边栏立刻能看到
+4. `workspaceRegistry.create(cwd)` 拿到（或复用）该目录对应的工作区实体，再 `workspace.attachSession(id)` 挂进去，侧边栏立刻能看到；原会话记录的目录在本机不存在时改用本机工作目录并警告，`--cwd=` 优先
 
 导入后的会话是**正常可续聊的会话**：新消息照常追加，不是只读快照。
 
@@ -199,7 +201,7 @@ chat_sessions/{id}.json    { title, current_message_id, messages: [{ parent_id, 
 | 状态不是 `FINISHED` | 该轮以错误行结束，提问保留 |
 | `TOOL_FIND` / `TOOL_IMAGE_SEARCH` / `PARTIAL_FILE_READ` / `TIP` | 忽略（官网也不显示） |
 
-**默认导一个，可以批量**：整包里可能有成百上千个会话。默认取 `updated_at` 最新的那个（`--session=<id>` 指定另一个），加 `--limit=N` 就按更新时间从新到旧导 N 个，每个会话建一个 DSH 会话。分支按 `current_message_id` 选，缺失时取 id 最大的消息。
+**默认导一个，可以批量**：整包里可能有成百上千个会话。默认取 `updated_at` 最新的那个；通过 `POST /api/dsh-chat-export.import-zip` 传 `session` 可以指定另一个，传 `limit` 就按更新时间从新到旧导 N 个，每个会话建一个 DSH 会话。分支按 `current_message_id` 选，缺失时取 id 最大的消息。
 
 图片从压缩包里读出来存进附件库（`attachments.saveImage`），所以导进来的图能正常显示；非图片文件导出里本来就只有名字和大小，落成一张没有内容的卡片。
 
@@ -326,19 +328,19 @@ session-48310605…
 
 三个从真实日志里挖出来的坑，插件都处理了（写成注释留在代码里）：
 
-1. `session.v3.jsonl.zstd` 是**多帧**串联（9.6 MB 的样本有 39,968 帧）。`zstdDecompressSync(整文件)` 会**静默只返回第一帧**；`createZstdDecompress()` 解完第一帧就抛 `ZSTD_error_prefix_unknown`。所以要么走持久化服务，要么逐帧扫边界。
+1. 会话日志（`session.v3/v4.jsonl.zstd`）是**多帧**串联（9.6 MB 的样本有 39,968 帧）。`zstdDecompressSync(整文件)` 会**静默只返回第一帧**；`createZstdDecompress()` 解完第一帧就抛 `ZSTD_error_prefix_unknown`。所以要么走持久化服务，要么逐帧扫边界。
 2. `agent/inbox/spliced` 的 `data.inserted[]` 里可能有**只此一份**的用户消息（样本里 170 条里有 6 条在 `user/message` 里找不到）。必须按 message id 去重合并，否则漏话。
 3. `user/message` 上**没有** `turn`/`step` 字段，轮次只能靠 `turn/start` 边界推。
 
 ### 已知限制
 
 - **「保存到目录」只支持 Markdown、HTML、纯文本和 JSONL 日志。** 宿主的 `ctx.fs` 只有文本写入、没有二进制写入；绕过它直接用 `node:fs` 会无视会话的沙箱策略。ZIP 请用浏览器下载（对话框里选 ZIP 时保存按钮会禁用并说明原因）。
-- **导入会丢机器相关记录。** `subagent/descriptor`、`request/header`、`request/context`、`tool/ptc-dispatch*`、`command/*`、`compaction/*` 这些要么指向另一台机器、要么指向被丢掉的事件，导入时会被剔除并在返回里逐类列出条数。对话、思考、工具调用与结果不受影响。
+- **导入会丢机器相关记录。** `subagent/descriptor`、`request/header`、`request/context`、`environment/change`、`working-directory/change`、`workspace-root/change`、`workspace/changes`、`tool/ptc-dispatch*`、`command/*`、`compaction/*` 这些要么指向另一台机器、要么指向被丢掉的事件，导入时会被剔除并在返回里逐类列出条数。对话、思考、工具调用与结果不受影响。
 - **图片：JSONL 单独导入不搬二进制**（附件引用原样保留，同机通常能取到，跨机缺失）；**ZIP 导入会把 `assets/` 里的图片写回附件库并重连引用**，所以跨机也能恢复。`files/` 里的普通文件暂不写回。
 - **文字稿导入是有损的。** 只按轮次重建用户/助手文本（外加 `思维：` 写的思考链）；工具调用、图片都回不来，时间统一记为导入时刻。要无损请用 `log` 格式。Chatbox 的 HTML 导出同理，代码块只剩纯文本。
-- **导入会写进工作区。** 会话先经 `workspaceRegistry.create(cwd)` 取得（或复用）该目录的工作区实体，再 `attachSession`；目录已不存在时会退回注册表里的第一个工作区，并在返回里说明。
+- **导入会写进工作区。** 会话先经 `workspaceRegistry.create(cwd)` 取得（或复用）该目录对应的工作区实体，再 `attachSession`；目录在本机不存在时改用本机工作目录并警告（`--cwd=` 优先），工作区实体仍找不到时再退回注册表里的第一个工作区。
 - **子会话是附录，不是原位。** 子代理的对话会作为「子会话」章节**追加在文末**，而不是嵌在触发它的那次工具调用旁边——父会话日志里记的是调用，没有子会话 id，硬要对齐只能靠猜。
-- **子会话只进 Markdown / HTML / ZIP。** 会话日志（JSONL）仍是单会话：导入时重建父子关系是另一回事，混进去只会让 `planImport` 猜。
+- **子会话只进 Markdown / HTML / ZIP。** 会话日志（JSONL）仍是单会话；导入时若父会话在本机存在会保留 `parentSession` 关系，否则作为独立会话导入并警告。
 - **只算 `origin: 'subagent'` 的会话。** fork 也带 `parentSession`，但它是独立对话，卷进来等于把别人的会话复制一份。
 - **上限 50 个。** 递归展开子会话的子会话，超过上限就停，避免一次导出把整棵树拉进来。
 - **纯文本里的图片只能给描述**（`[图片] shot.png（640×480, 2.0 KiB）`），txt 装不下二进制。
@@ -351,7 +353,7 @@ session-48310605…
 
 ### 兼容性
 
-- DSH `>=0.1.6-alpha.2`
+- DSH `>=0.1.6-alpha.2`（在 `0.4.1-alpha.1` 上实测；0.4+ 使用 `sessionData` / `agents` / 工作区环境 / 新 `fs.writeText` 参数，旧版宿主保留回退路径）
 - Node `>=22`（用到 `node:zlib` 的 Zstandard 支持）
 
 ### License
@@ -380,7 +382,7 @@ MIT © 2026 DDDMUC
 
 ### Why
 
-The official Session export hands you `dsh-session-<id>.zip` containing `session.v3.jsonl.zstd`: multi-frame Zstandard-compressed JSONL. Great for tools, unreadable for humans. This plugin renders the same log as a transcript a person can actually read, and never rewrites a byte of it.
+The official Session export hands you `dsh-session-<id>.zip` containing `session.v3/v4.jsonl.zstd`: multi-frame Zstandard-compressed JSONL. Great for tools, unreadable for humans. This plugin renders the same log as a transcript a person can actually read, and never rewrites a byte of it. It also goes the other way: logs, transcripts, Chatbox and DeepSeek exports can be turned back into real, continuable Sessions, or you can author a dialogue in the dialog.
 
 ### Features
 
@@ -390,6 +392,9 @@ The official Session export hands you `dsh-session-<id>.zip` containing `session
 - **Five formats** — Markdown, self-contained HTML (printable to PDF), plain text (no markers at all; readable in any terminal), a ZIP bundle (`transcript.md` + `transcript.html` + `transcript.txt` + `assets/` + `meta.json`), and a **JSONL session log** — the raw event stream, replayable.
 - **Real import, not a mock** — `/import-session <file>` turns a JSONL log, a Chatbox export (HTML or JSON), a DeepSeek chat export (ZIP), or a transcript (including hand-written `user:` / `assistant:` / `thinking:` lines) back into an actual Session: on DSH 0.4+ the host validates and stores it through `sessionData.create` + `agents.createFromData`, older hosts through `sessions.create` + `sessionPersistence`, and `workspace.attachSession` puts it in the sidebar. You can keep talking in it afterwards.
 - **Write a dialogue by hand** — the dialog's third tab: author user and model messages (only the model's carry reasoning), name it, pick a workspace, and create a real session in one click. Boxes with an empty body are skipped.
+- **Many import sources** — JSONL logs, ZIP bundles (images written back), Markdown / plain-text transcripts, Chatbox HTML / JSON exports, and DeepSeek `deepseek_data-*.zip` exports (pick one conversation or batch-import several). Parent/child links survive when the parent exists on this machine.
+- **Sub-sessions included** — auto-discovers `origin: 'subagent'` descendants (recursive, capped at 50) and appends them to Markdown / HTML / ZIP; forks are excluded so independent conversations are not duplicated.
+- **DSH 0.4.x ready** — tested on `0.4.1-alpha.1`: 0.4+ uses `sessionData` + `agents`, workspace environments, and the new `fs.writeText` options; older hosts keep the legacy paths.
 - **Complete content** — user and assistant messages, foldable reasoning blocks, foldable tool calls and results with truncation markers, code fences that cannot be broken by the body, image attachments, timestamps, and the Session title, models, and usage.
 - **One tool call is one line.** Arguments and result share a single collapsed disclosure, so what you read by default is who said what and when; open a call only when you need it.
 - **Questions get their own card.** `ask_user_question` no longer renders as raw JSON: it becomes a "提问 · 2/2 已回答" card with the question text, every option, and the one you actually picked (highlighted, marked `✓ 已选`). It opens by default — a question you answered is conversation, not tool plumbing. Questions asked **from inside a `run_code` program** are recognised too: the object literal is read out of the code, and the answers are found by shape (`{ id, selected }`) wherever the program returned them.
@@ -407,7 +412,7 @@ The official Session export hands you `dsh-session-<id>.zip` containing `session
 dsh plugin --profile web add dsh-chat-export
 ```
 
-Restart `dsh web` afterwards. The browser half needs no restart when you edit it.
+For the desktop app, use `--profile desktop` instead. Restart DSH afterwards. The browser half needs no restart when you edit it.
 
 ### Usage
 
@@ -437,7 +442,7 @@ Flags: `--thinking`, `--no-tools`, `--system`, `--injected`, `--timestamps`, `--
 /import-session ./log.jsonl --cwd=/Users/me/project     # choose the working directory
 ```
 
-The import drops machine-local records (`subagent/descriptor`, `request/header`, `tool/ptc-dispatch*`, `compaction/*`, …), renumbers the surviving events contiguously from seq 0 — the host requires that of a seed — and rewrites the seq references those events carry. Message-producing events also get the `surfaceOp: 'append'` marker the store demands. Then it seeds the Session, writes it through a persistence handle, and attaches it to the workspace that owns its directory.
+The import drops machine-local records (`subagent/descriptor`, `request/header`, `environment/change`, `working-directory/change`, `workspace-root/change`, `workspace/changes`, `tool/ptc-dispatch*`, `compaction/*`, …), renumbers the surviving events contiguously from seq 0 — the host requires that of a seed — and rewrites the seq references those events carry, including event-level `sourceEventSeqs`; unknown `plugin:` events keep their `ignorable` marker. On DSH 0.4+ it creates the Session through `sessionData.create(header, { seed })` → `agents.createFromData(data)` → `dispose()`; older hosts use `sessions.create` + `sessionPersistence`. Finally it attaches the Session to the workspace that owns its directory (a recorded directory missing on this machine is replaced with a local working directory and reported, unless `--cwd=` is given).
 
 A JSONL log keeps the conversation, reasoning, tool calls and results, usage, and timestamps. A Markdown transcript keeps only user/assistant text; tool calls, reasoning, images, and real times are gone. Images are not copied by a JSONL-only import: their attachment references survive, so they usually resolve on the same machine and show as missing elsewhere. A ZIP import writes its `assets/` back into the attachment store and relinks the references, so images survive a move to another machine.
 
@@ -455,10 +460,11 @@ Everything is read through the official services (`sessionPersistence`, `session
 
 ### Known limitations
 
-- **Saving to a directory supports Markdown and HTML only**; the host's `ctx.fs` has no binary write, and bypassing it with `node:fs` would ignore the Session sandbox. Download the ZIP instead.
+- **Saving to a directory supports Markdown, HTML, plain text, and the JSONL session log**; the host's `ctx.fs` has no binary write, and bypassing it with `node:fs` would ignore the Session sandbox. Download the ZIP instead.
+- **Import drops machine-local records** — `subagent/descriptor`, `request/header`, `environment/change`, `working-directory/change`, `workspace-root/change`, `workspace/changes`, `tool/ptc-dispatch*`, `command/*`, `compaction/*`, and similar — and lists each dropped type with its count. Conversation, reasoning, tool calls, and results are unaffected.
 - **Transcript import is lossy.** A Markdown, plain-text, or Chatbox export rebuilds only the user and assistant text (plus a `thinking:` chain when one is written); tool calls and images cannot come back, and every timestamp becomes the import time. A Chatbox HTML export keeps code blocks as plain text only. Use the `log` format for a lossless round trip.
 - **Sub-sessions are an appendix, not inline.** A subagent's conversation is appended at the end of the document rather than placed beside the tool call that spawned it: the parent log records the call, not the child's id, so any alignment would be a guess.
-- **Sub-sessions reach Markdown, HTML, and ZIP only.** A JSONL log stays single-session — rebuilding the parent/child link on import is a separate problem, and mixing it in would only make `planImport` guess.
+- **Sub-sessions reach Markdown, HTML, and ZIP only.** A JSONL log stays single-session; on import, a `parentSession` link is kept only when the parent exists on this machine, otherwise the session becomes a root with a warning.
 - **Only `origin: 'subagent'` counts.** A fork also carries `parentSession`, but it is a conversation of its own; folding it in would duplicate somebody else's session.
 - **Capped at 50.** Grandchildren are walked too, and the walk stops at the cap so one export cannot drag in an entire tree.
 - **PDF is produced by the browser's print dialog**, not generated by the plugin.
@@ -467,7 +473,7 @@ Everything is read through the official services (`sessionPersistence`, `session
 
 ### Compatibility
 
-- DSH `>=0.1.6-alpha.2`
+- DSH `>=0.1.6-alpha.2` (tested on `0.4.1-alpha.1`; 0.4+ uses `sessionData` / `agents`, workspace environments, and the new `fs.writeText` options, while older hosts keep the legacy paths)
 - Node `>=22`
 
 ### License
