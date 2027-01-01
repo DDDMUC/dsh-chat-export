@@ -3,6 +3,19 @@
 Notable changes only. Versions follow semantic versioning; this is a DSH
 plugin, so a new capability is a minor bump and a fix is a patch.
 
+## 0.3.5 — 2027-01-01
+
+A documentation release: republished with the refreshed README. Code is identical to 0.3.4; 0.3.4 is deprecated on npm in favour of this version.
+
+### 变更
+
+- **README 中英文按现状重写。** 顶部简介改为「可读导出与回灌」，补上多来源导入
+  （JSONL / ZIP / 文字稿 / Chatbox / DeepSeek 官网导出）、子会话附录和 DSH 0.4.x
+  兼容路径；修正保存格式、`--limit` / `--session` 说明、`session.v3/v4` 日志格式
+  与桌面端安装方式；同步更新已知限制中的机器事件列表、跨机 cwd 重定位和导入时的
+  父子会话关系。
+- 功能代码与 0.3.4 完全相同，没有行为变化。
+
 ## 0.3.4 — 2027-01-01
 
 A compatibility release for DSH `0.4.1-alpha.1` (older hosts keep working).
